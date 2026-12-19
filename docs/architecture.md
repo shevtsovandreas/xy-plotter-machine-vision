@@ -50,7 +50,7 @@ The exported `Main_OB1` task has a 4 ms interval and priority 1. It calls [FB100
 | [FB300_ESP_Cmd](../plc/st/FB300_ESP_Cmd.impl.st) | Assembles one command and its CRC, requests transmission, waits for a response and decodes status. It also handles the separate drawing protocol. |
 | [FB200_TCP_ESP](../plc/st/FB200_TCP_ESP.impl.st) | Uses Net Base Services to connect, write, collect partial reads, validate frames and reconnect. |
 
-FB100 selects the scan owner when `DB.VisionScanCmd` is set or the previous `Vision.State` is nonzero. It remains the sole PLC code writer of `DB.MoveToTargetCmd`. While the scan owns motion, FB300 masks out drawing, jog and pen commands. The scan uses individual absolute targets with the pen up. `DB.AutoCmd` selects drawing and must remain clear during a scan.
+FB100 manages motion control between drawing and machine vision scanning. During scanning, drawing, manual movement and pen control commands are inhibited to prevent conflicting commands. The scanning algorithm uses individual absolute XY movements with the pen raised. Automatic drawing must remain disabled throughout the scanning process.
 
 ## Python process
 
