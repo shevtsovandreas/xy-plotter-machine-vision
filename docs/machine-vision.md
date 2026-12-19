@@ -161,4 +161,67 @@ After detecting a paper edge, Python calculates the closest point on that edge r
 
 The machine moves toward this point to align the camera with the detected boundary.
 
-The
+The edge-centering tolerance is 1.5 mm.
+
+### Edge Following
+
+Once the camera is aligned with the paper edge, Python calculates the next movement along the detected line.
+
+The movement distance depends on the configured scanning step and the visible length of the edge.
+
+If sufficient edge length is visible, the machine uses the full configured step. If the visible edge is shorter, the movement distance is reduced.
+
+This prevents the machine from advancing too far beyond the confirmed boundary.
+
+### Corner Approach
+
+When a corner is detected within the permitted movement distance, the machine moves toward it.
+
+Additional position corrections are performed until the camera is aligned with the corner within the configured tolerance.
+
+The corner-centering tolerance is defined by `DB.ScanTolerance`.
+
+After confirming the corner, the PLC stores its coordinates and continues scanning along the next edge.
+
+## Paper Geometry Validation
+
+After all four corners have been measured, Python checks whether they form a valid rectangle.
+
+The validation includes:
+
+- Four different corner coordinates.
+- Correct corner order.
+- Coordinates within the machine working area.
+- Approximately perpendicular adjacent sides.
+- Approximately parallel opposite sides.
+- Similar lengths of opposite sides.
+
+| Validation parameter | Value |
+|---|---:|
+| Minimum distance between corners | 2 mm |
+| Minimum side length | 18 mm |
+| Maximum adjacent edge angle deviation | 3° |
+| Maximum opposite edge angle deviation | 3° |
+| Opposite side length tolerance | 1.5 mm or 1.5%, whichever is greater |
+
+## Final Measurement Results
+
+After successful rectangle validation, the following parameters are calculated:
+
+| Parameter | Calculation |
+|---|---|
+| Width | Average length of sides C1–C2 and C3–C4. |
+| Height | Average length of sides C2–C3 and C4–C1. |
+| Center | Average position of the four corners. |
+| Orientation | Angle of the first edge relative to the positive machine X-axis. |
+
+The PLC performs additional checks before accepting the results and setting `Vision.PaperCornersValid`.
+
+## Source Code
+
+| File | Description |
+|---|---|
+| [vision_plc_v6.py](../python/vision_plc_v6.py) | Camera acquisition and PLC communication. |
+| [geometry.py](../python/geometry.py) | Image processing, line detection, corner detection and geometry validation. |
+| [planner.py](../python/planner.py) | Calculation of scanning movements and target positions. |
+| [dashboard.py](../python/dashboard.py) | Visualization of image processing results. |
