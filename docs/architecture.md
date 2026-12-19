@@ -1,77 +1,113 @@
 # Architecture
 
-[Home](../README.md) · [Signals and frames](communication.md) · [Scan sequence](scan-sequence.md)
+[Home](../README.md) · [Communication](communication.md) · [Scan sequence](scan-sequence.md)
 
-The camera moves with the carriage. A single view can show one edge, two edges meeting at a corner, or no boundary. The system builds a list of measured points in machine coordinates. It does not stitch images into a large picture.
+## System Overview
 
-## Control boundary
+The machine vision system is implemented on a Raspberry Pi 5, where Python, CODESYS Soft PLC and Ignition Gateway run simultaneously.
+
+The camera is mounted on the moving carriage of the XY plotter. Instead of capturing the entire sheet in a single image, the system moves along the paper boundaries, detects corners and records their positions in machine coordinates.
+
+The system does not combine individual images into a larger image.
+
+## System Architecture
 
 ```mermaid
 flowchart TB
-    HMI[Operator interface or CODESYS] -->|Configuration and start| DB[DB]
+    Camera[USB Camera] -->|USB| Python
+
     subgraph Pi[Raspberry Pi 5]
-        subgraph VisionApp[Python process]
-            Cam[Camera reader] --> Fit[Detection and tracking]
-            Fit --> Plan[Planner]
-            Fit --> View[Flask dashboard]
-            Plan --> View
-        end
-        subgraph PLC[CODESYS application]
-            DB --> Logic[FB100 logic call]
-            Logic --> Scan[FB400 vision sequence]
-            Scan -->|Move request| Logic
-            Logic --> Cmd[FB300 command builder]
-            Cmd <--> Net[FB200 TCP client]
-            Net -->|Validated feedback| Logic
-            Scan -->|Results| GVL[Vision]
-            GVL --> Scan
-        end
-        Plan <-->|OPC UA| GVL
+        Python[Python / OpenCV]
+        Dashboard[Flask Dashboard]
+        PLC[CODESYS Soft PLC]
+        HMI[Ignition Gateway]
+
+        Python --> Dashboard
+        Python <-->|OPC UA| PLC
+        HMI <--> PLC
     end
-    USB[USB camera] --> Cam
-    Net <-->|Ethernet| MCU[ESP32 TCP server]
-    MCU --> Drives[Step and direction drivers]
-    Switches[Home and limit switches] --> MCU
-    GVL -->|Measurements| HMI
+
+    PLC <-->|TCP/IP Ethernet| ESP32
+    ESP32 --> Drivers[Stepper Motor Drivers]
+    ESP32 --> Pen[Pen Servo]
+    Sensors[Home and Limit Switches] --> ESP32
 ```
 
-The arrows show data dependencies. The PLC controls **when** to observe and **whether** to move. Python computes **where** the next observation should be made. The ESP32 generates the motion and reports what its counters and switches indicate.
+The system responsibilities are divided into three main levels:
 
-## One PLC task
-
-The exported `Main_OB1` task has a 4 ms interval and priority 1. It calls [FB100_Logic_Call](../plc/st/FB100_Logic_Call.impl.st), declared as a `PROGRAM`. A PLC task cycle and a round trip over TCP have different durations. The PLC counts only fresh replies where the sequence requires independent reports.
-
-| Object | Role in one cycle |
+| Component | Responsibility |
 |---|---|
-| [DB](../plc/st/DB.st) | Operator commands, scan settings, commissioning flags and run status. |
-| [Vision](../plc/st/Vision.st) | PLC requests, camera results, accepted target, corner storage and final geometry. |
-| [FB100_Logic_Call](../plc/st/FB100_Logic_Call.impl.st) | Reads the previous validated reply, updates position and freshness, arbitrates manual versus scan ownership and calls the other blocks. |
-| [FB400_Vision](../plc/st/FB400_Vision.impl.st) | Checks start conditions, selects a phase, requests each measurement, latches valid targets, checks completion and records corners. |
-| [FB300_ESP_Cmd](../plc/st/FB300_ESP_Cmd.impl.st) | Assembles one command and its CRC, requests transmission, waits for a response and decodes status. It also handles the separate drawing protocol. |
-| [FB200_TCP_ESP](../plc/st/FB200_TCP_ESP.impl.st) | Uses Net Base Services to connect, write, collect partial reads, validate frames and reconnect. |
+| Python / OpenCV | Image processing, edge and corner detection, coordinate calculations and target generation. |
+| CODESYS PLC | Scanning sequence, movement control, data validation and storage of measurement results. |
+| ESP32 | Stepper motor control, pen control, position counters and limit switch monitoring. |
 
-FB100 manages motion control between drawing and machine vision scanning. During scanning, drawing, manual movement and pen control commands are inhibited to prevent conflicting commands. The scanning algorithm uses individual absolute XY movements with the pen raised. Automatic drawing must remain disabled throughout the scanning process.
+Python calculates where the machine should move, the PLC decides when movement is allowed, and the ESP32 executes the movement.
 
-## Python process
+## PLC Program
 
-| Module | Responsibility |
+The PLC program is written in Structured Text (ST) using CODESYS.
+
+The main cyclic task, `Main_OB1`, is configured with a 4 ms interval and priority 1.
+
+| Program or data structure | Description |
 |---|---|
-| [vision_plc_v6.py](../python/vision_plc_v6.py) | Runs the V4L2 reader, the asynchronous PLC session, frame freshness checks, reset handshake, logging and the dashboard thread. |
-| [geometry.py](../python/geometry.py) | Converts pixels to machine coordinates, fits boundaries, confirms corners and validates a rectangle. |
-| [planner.py](../python/planner.py) | Selects a candidate according to the requested phase and returns a decision, a possible XY target and supporting geometry. |
-| [contract.py](../python/contract.py) and [opc.py](../python/opc.py) | Define the typed OPC UA interface, resolve node IDs, check each result and limit writes to the Python-owned Vision fields. |
-| [dashboard.py](../python/dashboard.py) | Builds the four-panel image and read-only web endpoints. It has no scan-start or motor command handler. |
+| [DB](../plc/st/DB.st) | Operator commands, machine settings and status. |
+| [Vision](../plc/st/Vision.st) | Machine vision commands, measurements, target coordinates and paper geometry. |
+| [FB100_Logic_Call](../plc/st/FB100_Logic_Call.impl.st) | Main program that coordinates the PLC logic and calls the other blocks. |
+| [FB200_TCP_ESP](../plc/st/FB200_TCP_ESP.impl.st) | TCP communication with the ESP32. |
+| [FB300_ESP_Cmd](../plc/st/FB300_ESP_Cmd.impl.st) | Preparation of commands and processing of ESP32 responses. |
+| [FB400_Vision](../plc/st/FB400_Vision.impl.st) | Machine vision scanning sequence and measurement processing. |
 
-## Motion controller
+During scanning, automatic drawing, manual movement and pen control commands are blocked to prevent conflicting commands.
 
-[ESP32 firmware](../esp32/src/main.cpp) accepts one TCP client. Its main loop samples inputs, handles frames, updates the pen and starts moves. A 1 MHz timer invokes `motionTick()` every 10 µs. A Bresenham accumulator distributes minor-axis pulses across the major-axis steps. The firmware updates its position counters as pulses finish.
+All scanning movements are performed using absolute XY coordinates with the pen raised.
 
-## Three different coordinate values
+## Python Application
 
-| Quantity | Example | Lifetime |
-|---|---|---|
-| Python proposal | `Vision.TargetX` | Meaningful for the current committed observation. The number can remain visible after its validity clears. |
-| PLC move | `Vision.ActiveX` | Frozen for state 6. It also serves as the last target for subsequent checks. |
-| Sheet result | `Vision.C1X`, `Vision.PaperWidth` | Stored in the pen coordinate system. Read the current run's completion and validity flags first. |
+The Python application uses OpenCV for image processing and OPC UA for communication with the PLC.
 
-The ESP32 has no camera input. Python has no TCP motor connection. If an image loses the edge during an accepted move, the target stays fixed. Loss of a required health signal, a stop, a motion fault or a timeout can still abort the run.
+| File | Description |
+|---|---|
+| [vision_plc_v6.py](../python/vision_plc_v6.py) | Main application, camera acquisition and PLC communication. |
+| [geometry.py](../python/geometry.py) | Edge and corner detection, coordinate transformations and paper geometry calculations. |
+| [planner.py](../python/planner.py) | Calculation of the next scanning position. |
+| [contract.py](../python/contract.py) | Definition of OPC UA variables and data types. |
+| [opc.py](../python/opc.py) | OPC UA communication. |
+| [dashboard.py](../python/dashboard.py) | Flask-based web interface for visualizing image processing results. |
+
+The Flask dashboard is used for monitoring and debugging. It does not directly control the machine or start the scanning process.
+
+## ESP32 Motion Controller
+
+The [ESP32 firmware](../esp32/src/main.cpp) receives movement commands from the PLC through a TCP connection using the W5500 Ethernet module.
+
+The ESP32 is responsible for:
+
+- Generating STEP and DIR signals for the stepper motor drivers.
+- Coordinating movement along the X and Y axes.
+- Controlling the pen servo.
+- Monitoring home and limit switches.
+- Maintaining position counters.
+- Reporting movement status and position to the PLC.
+
+Motor pulse generation is handled by a hardware timer with a 10 µs interrupt interval.
+
+Coordinated XY movement is implemented using the Bresenham algorithm.
+
+## System Operation
+
+The scanning process follows a repeated sequence:
+
+1. The PLC requests a measurement from Python.
+2. Python processes the camera image.
+3. Python calculates the next target position.
+4. The PLC validates the target and sends a movement command to the ESP32.
+5. The ESP32 executes the movement.
+6. The PLC confirms that movement is complete.
+7. Python processes a new image at the new position.
+
+This process continues until the paper boundaries and corners have been identified.
+
+The final paper dimensions, center position and rotation angle are stored in the PLC.
+
+Python does not communicate directly with the ESP32. All movement commands are managed by the PLC.
