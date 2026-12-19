@@ -62,3 +62,10 @@ flowchart LR
 | Diagnose a failed scan or lost connection | [Error handling](docs/error-handling.md) |
 | Install the Pi, PLC and ESP32 software | [Setup](docs/setup.md) |
 | Check permissions, start mode 7 and monitor results | [Scan start](docs/scan-start.md) |
+
+## Video Demonstrations
+
+Video demonstrations of the XY Plotter system, including automatic drawing execution, Ignition Perspective HMI operation, manual control, I/O monitoring, alarms, and execution history.
+
+**YouTube Playlist:** [XY Plotter | Ignition SCADA & CODESYS SoftPLC](https://youtube.com/playlist?list=PLIazfT3GoNm0&si=kH6dBI53U73QOxEo)
+
