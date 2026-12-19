@@ -1,0 +1,6 @@
+TYPE PaperCorner :
+STRUCT
+    X : REAL;
+    Y : REAL;
+END_STRUCT
+END_TYPE
