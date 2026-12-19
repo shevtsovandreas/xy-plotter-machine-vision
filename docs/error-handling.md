@@ -151,10 +151,8 @@ The PLC also stores the last 64 sequence transition events, which can be inspect
 
 ## Measurement Validity
 
-An error during an active scan invalidates the current measurement results.
+Measurement results are valid only after successful completion of the full scanning sequence.
 
-Previous measurement values may remain stored if a new scan is rejected before starting. Always check the scan completion and measurement validity flags before using the calculated paper dimensions.
+If an error occurs during scanning, the results are marked as invalid.
 
-A new accepted scan clears the previous results and error status.
-
-The communication watchdogs and software interlocks described here are functional protection mechanisms and should not be considered a replacement for a dedicated machine safety system.
+Previous measurements are cleared when a new scan successfully starts.
