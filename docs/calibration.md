@@ -1,94 +1,118 @@
-# Calibration and coordinate systems
+# Calibration and Coordinate Systems
 
-[Home](../README.md) · [Geometry constants and transforms](../python/geometry.py) · [PLC corner storage](../plc/st/FB400_Vision.impl.st)
+[Home](../README.md) · [Geometry configuration](../python/geometry.py) · [PLC vision logic](../plc/st/FB400_Vision.impl.st)
 
-## Three related positions
+## Camera Calibration
 
-| Position | Units and origin | Where it appears |
-|---|---|---|
-| Image point `(u, v)` | Pixels from the upper-left corner of the full image. Right increases u, down increases v. | Camera and OpenCV |
-| Carriage position `(X, Y)` | Millimetres from machine home. This is the axis reading when the camera observes the scene. | `Vision.ActualX/Y`, `TargetX/Y` and `ActiveX/Y` |
-| Physical paper point | Machine coordinates for placing the pen on the measured feature, in mm | `Vision.PaperCorners`, `C1X`–`C4Y` and `PaperCenterX/Y` |
+Camera calibration is required to convert image coordinates in pixels into machine coordinates in millimeters.
 
-`TargetX/Y` in the second row means **Vision** fields. The corresponding DB fields belong to the motion command interface. A camera-centering move uses the carriage position. The pen offset is applied when saving a paper point.
+The following parameters were used in the experimental setup:
 
-## Image to carriage
+| Parameter | Value |
+|---|---:|
+| Camera resolution | 1280 × 800 px |
+| Image center | 640, 400 px |
+| X-axis scale | 0.14119 mm/px |
+| Y-axis scale | 0.14200 mm/px |
 
-The full frame is 1280 × 800 px. The optical reference used in the code is `CX = 640` and `CY = 400`. Pixel scale differs slightly between the two axes.
+The scale factors depend on the camera, lens and distance between the camera and the working surface.
+
+## Image to Machine Coordinates
+
+When an edge or corner is detected, Python calculates its distance from the center of the image and converts this distance into a movement in machine coordinates.
+
+The following equations are used:
 
 ```text
-OffsetX = −(v − 400) × 0.14119 mm/px
-OffsetY = −(u − 640) × 0.14200 mm/px
+OffsetX = -(v - 400) × 0.14119
+OffsetY = -(u - 640) × 0.14200
+
 TargetX = ActualX + OffsetX
 TargetY = ActualY + OffsetY
 ```
 
-| Feature relative to the center | Carriage correction |
+Where:
+
+- `u, v` — detected feature coordinates in pixels.
+- `ActualX, ActualY` — current machine position in millimeters.
+- `OffsetX, OffsetY` — required movement in millimeters.
+- `TargetX, TargetY` — calculated target position.
+
+Due to the camera mounting orientation, the image axes do not directly correspond to the machine axes.
+
+| Feature position in the image | Machine movement |
 |---|---|
-| Above | Increase X |
-| Below | Decrease X |
-| Left | Increase Y |
-| Right | Decrease Y |
+| Above the center | +X |
+| Below the center | -X |
+| Left of the center | +Y |
+| Right of the center | -Y |
 
-The first 40 image rows are excluded. A detector point at `v_roi = 260` therefore has full-frame `v = 300`. The reference in the cropped image would be `(640, 360)`. `world()` expects the **full-frame** coordinate. The inverse function `pixel()` is used for display and sampling.
+The first 40 rows of the image are excluded from processing. The coordinate transformation uses the original full-frame coordinates.
 
-### Worked example
+## Camera to Pen Offset
 
-At carriage `(100.000, 150.000)` mm a corner appears at full-frame pixel `(540, 300)`. It is 100 px above and 100 px left of center.
+The camera and the pen are mounted at different positions on the carriage. Therefore, an additional offset must be applied when saving the detected paper coordinates.
 
-| Calculation | X, mm | Y, mm |
-|---|---:|---:|
-| Correction | +14.119 | +14.200 |
-| Camera-centering target | 114.119 | 164.200 |
-| Estimated paper point for the pen | 59.139 | 172.880 |
+| Axis | Offset |
+|---|---:|
+| X | -54.98 mm |
+| Y | +8.68 mm |
 
-This is a conversion example. The PLC saves a corner only after it passes the centering checks on the current observation.
-
-## Camera to pen
-
-The offset is `PEN = (−54.98, +8.68)` mm. For a centered observation the PLC uses the **measured intersection**, including any small residual from the image center.
+The physical paper coordinates are calculated as follows:
 
 ```text
-PaperCorner.X = Vision.TargetX − 54.98
-PaperCorner.Y = Vision.TargetY +  8.68
+PaperX = TargetX - 54.98
+PaperY = TargetY + 8.68
 ```
 
-At exact image center, the two target coordinates equal the actual axis coordinates. Do not add the offset again to stored corners or to the calculated sheet center. To draw a saved point on the live overlay the dashboard subtracts `PEN` first.
+This allows the detected paper corners to be stored in the coordinate system used for drawing.
 
-## Workspace and mask
+The offset is applied only once when saving the detected paper coordinates.
 
-Automatic carriage travel is inclusive, from 0 to 262.65 mm in X and 0 to 274.35 mm in Y. Both the saved pen point and the carriage position required to observe it must fit this travel. From those two tests alone, a physical corner must lie in X 0–207.67 mm and Y 8.68–274.35 mm. This is an outer bound. Visibility, support, search coverage and the mask can restrict it further.
+## Working Area
 
-The mask works on the 1280 × 760 ROI. At each position it excludes these strips, rounding fractional pixels up.
+The machine has the following automatic travel limits:
 
-| Side | Excluded pixels |
-|---|---|
-| Bottom | `ceil(max(0, 81.5 − ActualX) / 0.14119)` |
-| Right | `ceil(max(0, 18.5 − ActualY) / 0.14200)` |
-| Left | `ceil(max(0, ActualY − 241.5) / 0.14200)` |
+| Axis | Minimum | Maximum |
+|---|---:|---:|
+| X | 0 mm | 262.65 mm |
+| Y | 0 mm | 274.35 mm |
 
-There is no upper X mask strip. These constants move the mask with the carriage. They are not software end stops. Canny also clears a 5 px border. The nominal field spans about 181.76 mm by 112.95 mm before cropping and 181.76 mm by 107.30 mm after the top crop.
+Due to the physical offset between the camera and the pen, the available scanning area is smaller than the full mechanical working area.
 
-## Tolerances serve different purposes
+A dynamic image mask is also used to exclude areas outside the usable working surface. The mask changes according to the current machine position.
 
-| Check | Value | Meaning |
-|---|---:|---|
-| Motor scale | 80 steps/mm | One counted step is 0.0125 mm |
-| TCP coordinate | 0.01 mm/count | Numeric resolution on the wire |
-| Stationary drift and observation pose | 0.01 mm per axis | Reject movement during measurement or a result for the wrong pose |
-| Home and move completion | 0.02 mm per axis | PLC position comparison |
-| Edge centering | 1.5 mm | Fixed projection threshold in Python and PLC |
-| Corner centering | 0.1–1.0 mm | `DB.ScanTolerance`, default 0.5 mm |
-| Tracking stability | 0.55 mm line, 0.5 mm corner | Agreement across processed observations |
-| Duplicate corner | 2 mm | PLC checks both component differences. Python checks Euclidean separation at validation. |
+The mask parameters are specific to the mechanical design of this plotter and may require adjustment for other installations.
 
-These are numerical gates. They do not establish the mechanical accuracy of the plotter.
+## Resolution and Tolerances
 
-## Check a particular installation
+| Parameter | Value |
+|---|---:|
+| Motor configuration | 80 steps/mm |
+| TCP coordinate resolution | 0.01 mm |
+| Movement completion tolerance | 0.02 mm per axis |
+| Edge centering tolerance | 1.5 mm |
+| Corner centering tolerance | 0.5 mm by default |
+| Adjustable corner tolerance | 0.1–1.0 mm |
 
-1. With motion inhibited, confirm resolution, mount orientation and that a known feature falls where expected relative to the crosshair.
-2. Use a flat reference at the working height. Compare known distances along both image axes against the two scale factors.
-3. Under the site's commissioned motion procedure, compare a known camera-centered reference with the pen location. Check both signs as well as magnitudes.
-4. Measure a known rectangle in several positions and orientations. Compare each corner, both dimensions and the center with independent measurements. Check repeatability after homing.
+These values are software parameters and numerical resolutions. They do not represent the actual mechanical or measurement accuracy of the system.
 
-The supplied transform uses fixed scale and translation. There is no lens-distortion map, perspective correction or automatic recalibration. Changing the camera height, lens, mounting angle, image size or step configuration requires rechecking the calibration.
+## Calibration Procedure
+
+When reproducing this project:
+
+1. Install the camera at the required working height.
+2. Verify the camera orientation and image resolution.
+3. Use a reference object with known dimensions to calculate the pixel-to-millimeter scale factors for both axes.
+4. Measure the offset between the camera center and the pen.
+5. Update the geometry and offset parameters in the corresponding Python and PLC code.
+6. Verify the results using a rectangular sheet with known dimensions.
+7. Repeat the measurements at different positions and orientations to evaluate repeatability.
+
+## Limitations
+
+The current implementation uses fixed scale factors and coordinate offsets.
+
+Lens distortion correction, perspective correction and automatic camera calibration are not implemented.
+
+Changing the camera, lens, mounting height, mounting orientation or image resolution requires recalibration.
