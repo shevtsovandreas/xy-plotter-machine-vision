@@ -113,13 +113,3 @@ The table uses PLC symbol names. “UI” means the operator client. “Python�
 | Motion feedback lost | `FB100_Logic_Call.EspCommLost` | BOOL | FB100 | PLC and UI. Do not trust retained positions when true. |
 
 For a fresh mode 7 result, observe the new run and require **Done true, ScanError false, count 4 and PaperCornersValid true**. A previously valid rectangle can survive a rejected start. A stale `Done` bit seen immediately after writing the command is not evidence of a new result.
-
-## Optional Ignition Perspective button
-
-The installed button uses `[default]DB/` as its base path. For example, `DB.ScanSpeed` maps to `[default]DB/ScanSpeed`. The Vision tag provider mapping is installation-specific.
-
-- `system.tag.readBlocking()` reads the batch of prerequisites. The handler checks both quality and value before continuing.
-- `system.tag.writeBlocking()` writes configuration and returns individual write results. Arming and starting are separate ordered writes. Failed configuration prevents arming. A failed start triggers the disarm attempt.
-- `system.util.getLogger()` records rejected conditions and write failures so an operator can identify the failed step.
-
-The same sequence works with direct CODESYS access or another client with the proper access rights. The PLC remains responsible for final motion authorization.
