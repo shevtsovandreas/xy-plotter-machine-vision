@@ -1,103 +1,160 @@
-# Error handling and recovery
+# Error Handling and Recovery
 
-[Home](../README.md) · [Scan start](scan-start.md) · [Protocol](communication.md) · [FB400 checks](../plc/st/FB400_Vision.impl.st)
+[Home](../README.md) · [Scan start](scan-start.md) · [Communication](communication.md) · [PLC vision logic](../plc/st/FB400_Vision.impl.st)
 
-## Read the right diagnostic
+## Error Handling Overview
 
-| Value | Meaning |
+The system continuously monitors communication, machine status, movement completion and image processing results.
+
+If an error occurs during scanning, the PLC cancels the movement request, terminates the scanning sequence and stores the corresponding error code.
+
+An interrupted scan does not resume automatically. After resolving the problem, the operator must start a new scan.
+
+## Diagnostic Variables
+
+The following variables can be used to identify the source of a problem:
+
+| Variable | Description |
 |---|---|
-| `DB.VisionScanError` and `Vision.LastError` | Outcome and numeric fault of the PLC scan |
-| `Vision.Ready` and `Vision.Error` | Health reported by the Python process. Check the heartbeat as well. A broken connection can prevent the last health update. |
-| `FB100_Logic_Call.EspCommLost` | PLC lacks recent, validated motion feedback |
-| `RCV_ESP_Buffer.TCP_ESP_RCV.ResponseErrorCode` | Last reported controller error. Check feedback freshness before interpreting it. |
-| `FB100_Logic_Call.FB400_Vision.LastErrorState` | Internal state where the fault occurred. Inspect in CODESYS. |
+| `DB.VisionScanError` | Indicates a scanning error. |
+| `Vision.LastError` | PLC scan error code. |
+| `Vision.Ready` | Python application ready status. |
+| `Vision.Error` | Python application error status. |
+| `Vision.Heartbeat` | Python communication monitoring. |
+| `FB100_Logic_Call.EspCommLost` | Communication with the ESP32 is lost. |
+| `RCV_ESP_Buffer.TCP_ESP_RCV.ResponseErrorCode` | Error code reported by the ESP32. |
+| `FB100_Logic_Call.FB400_Vision.LastErrorState` | PLC sequence state in which the error occurred. |
 
-An error records the state and code, drops the move request, disarms the scan and enters state 11. FB400 requests Stop for a motion mode or command conflict. An active scan fault invalidates the rectangle. A rejected start can preserve an older rectangle. The next **accepted** start clears the PLC results and previous error. A successful test mode does not necessarily produce a rectangle.
+Communication status should be checked before interpreting the last received diagnostic values.
 
-## PLC fault reference
+## PLC Error Codes
 
-Only assigned codes are listed. The PLC evaluates several checks each cycle. The first failing condition can mask others.
+### Machine and Communication Errors
 
-| Code | Trigger | First check |
-|---:|---|---|
-| 101 | E-stop command during a run | Physical emergency circuit and PLC command |
-| 102 | Scan request removed before completion | UI command lifetime or deliberate cancellation |
-| 103 | Competing command, active target at start or E-stop at start | Jog, drawing, manual target, home, clean, transfer and pen requests |
-| 104 | Motion permission missing | Arming, verification flags, `MoveCmd`, Stop, E-stop and Python `AllowTargets` |
-| 105 | Missing heartbeat, unhealthy vision or session mismatch | Camera, OPC UA and Python restart history |
-| 106 | No valid ESP feedback in a measurement mode | TCP connection and fresh replies |
-| 107 | X or Y limit active in a motion mode | Physical position and switch state |
-| 108 | ESP error, trip, block, missing reference, pen down, E-stop feedback or drawing active | `ResponseErrorCode`, motion bits, status bytes and drawing state |
-| 109 | Actual position outside travel | Reference, scaling and last valid feedback |
-| 110 | Overall timeout or move limit | 20 minute run timer or 180 accepted moves |
-| 111 | Search timed out | 6 minute search timer, camera contrast and raster coverage |
-| 112 | Target not acknowledged in time | Command ID and motion acceptance bit |
-| 113 | Movement timed out | 60 second timer, busy status and reported position |
-| 114 | Drive release or preparation for reset timed out | Three fresh identical reports, driver release, old result and acknowledgement |
-| 115 | Reset or measurement timed out | Determine whether state 62, 63 or 64 stalled |
-| 116 | Drive no longer released or position drifted during observation | Stationary feedback and changes above 0.01 mm per axis |
-| 117 | Changed frame and matching result ID persisted until the commit timer expired | Check pose, baseline, acknowledgement and commit consistency |
-| 118 | Drive not released at start or ESP Stop active | Idle, enabled, accepted, complete and Stop bits |
-| 120 | Mode, step, tolerance or speed outside accepted range | [Configuration table](scan-start.md) |
-| 121 | Full scan started without a valid home condition | Link, both home inputs and actual XY within 0.02 mm of zero |
-| 122 | Previously received target acknowledgement disappeared | Target ID, acceptance and unexpected reset |
-| 123 | Completed or released position differs from target | Compare both axes to `ActiveX/Y` within 0.02 mm |
-| 130 | Python returned rejection kind 6 | Python rejection text, travel or rectangle geometry |
-| 131 | Search exhausted | No usable boundary after all raster points |
-| 132 | Corner target, turn or outgoing direction invalid | Travel and directed line geometry |
-| 133 | Duplicate, excess or unreachable corner | Saved point count, separation and pen offset |
-| 134 | Unexpected result for the phase or invalid final payload | Kind, phase, direction, dimensions and counts |
-| 135 | Proposed move failed PLC acceptance | Permission, release, validity, travel, ID and length above 0.02 mm through 125 mm |
-| 136 | More than six centering corrections | Calibration, slipping paper, target stability and tolerance |
-| 140 | Unrecognized PLC state | Inspect the transition history and loaded project |
-
-### Example · error 115
-
-A good camera image does not prove that the handshake finished. Read `LastErrorState` before restarting.
-
-- **62** — Python must see `ResetTracking` and return `ResetTrackingAck = TRUE` with matching `AckID` and zero `ResultID`. Check node access and the live Python session.
-- **63** — The PLC has lowered the request. Check that Python lowered its acknowledgement while retaining the correct ID.
-- **64** — Compare the actual and observed pose, request and result IDs and frame baseline. Look for unstable lines, weak contrast, a masked intersection or a missing expected corner.
-
-The 8 s measurement timer covers states 62–64 **together**. A separate Python message after 6 s of waiting in measurement is a diagnostic. FB400 owns the abort. The 150 ms commit check starts when the frame differs from the baseline in state 64. It requires a matching result ID to trigger fault 117.
-
-## Communication and motion time limits
-
-| Layer | Time | Behavior |
-|---|---:|---|
-| Python | 0.30 s | Camera freshness and result age limit |
-| Dashboard | 3 s | Maximum retained snapshot age before the waiting display. The motion protocol uses its own shorter limits. |
-| Python | 2 s | Configured OPC client timeout and delay before retrying a failed camera |
-| Python | 0.5–8 s | OPC reconnect delay doubles after failures and resets after successful cycles |
-| FB400 | 1 s | No heartbeat change clears heartbeat validity |
-| FB100 | 250 ms | No valid new ESP reply clears feedback validity. A disconnected client also clears it. |
-| FB200 | 300 ms | No receive indication in the connected state starts closure |
-| ESP32 | 400 ms | First complete command deadline and maximum interval since the last valid frame |
-| FB200 | 5.1 s / 5 s | Connect attempt timeout and separate close/retry delay |
-| FB400 | 4 s | Combined states 60 and 61, including settling and waiting for previous reset/result clearance |
-| FB400 | 2 s / 60 s | Target acceptance timeout and total time in state 6 |
-
-## ESP32 diagnostics
-
-| `ResponseErrorCode` | Meaning |
+| Code | Description |
 |---:|---|
-| 0 | No currently reported error |
-| 1000 | Buffer cleaned, transient |
-| 2000 / 2001 | X / Y limit input active |
-| 3000 | E-stop active |
-| 3001 | Motion interrupted, transient |
-| 4000 | Trip latched. Possible causes include initial connection, watchdog expiry or invalid target. |
-| 4001 | Coordinated motion blocked |
+| 101 | Emergency stop activated during scanning. |
+| 102 | Scan command removed before completion. |
+| 103 | Conflicting machine command or invalid start condition. |
+| 104 | Movement permission is missing. |
+| 105 | Python application or OPC UA communication error. |
+| 106 | Communication with the ESP32 is lost. |
+| 107 | X or Y limit switch activated. |
+| 108 | Invalid ESP32 or machine status. |
+| 109 | Current position is outside the working area. |
+| 118 | Motion controller is not ready for scanning. |
+| 120 | Invalid scanning parameters. |
+| 121 | Machine is not in the required home position. |
 
-Transient indications use a 500 ms window. The firmware prioritizes some faults over others. Inspect the input and motion bits as well.
+### Movement and Timeout Errors
 
-The timer interrupt checks command age independently of the main loop. On expiry it lowers both STEP outputs, disables the drivers and cancels the move permit. The main loop also handles closed sockets, link loss, invalid frames, send failure and a silent first client. `linkFault()` stops motion, invalidates the sequence and closes the socket. A partial command does not refresh the watchdog.
+| Code | Description |
+|---:|---|
+| 110 | Maximum scanning time or number of movements exceeded. |
+| 111 | Paper search timeout. |
+| 112 | Movement command not acknowledged. |
+| 113 | Movement completion timeout. |
+| 114 | Machine preparation or release timeout. |
+| 115 | Image processing or measurement timeout. |
+| 116 | Machine moved or lost its stationary condition during measurement. |
+| 117 | Measurement result validation timeout. |
+| 122 | Movement acknowledgement lost. |
+| 123 | Reported position does not match the requested target. |
 
-## Recover deliberately
+### Machine Vision Errors
 
-1. Follow the machine's stop procedure. Identify the cause before enabling motion. Record the fault, state, last position, target and IDs.
-2. Check the physical inputs and network. At 115200 baud look for `TCP LISTEN 2001`, `TCP connected socket` or a disconnect reason. A responding IP address alone does not confirm TCP data exchange.
-3. Wait for valid command/reply traffic. A new session begins tripped. With the machine secured, use the normal neutral Stop condition with E-stop released and no motion requests. Confirm that the trip and blocked bits clear.
-4. Verify reference and home, recheck permissions and issue a new start. A reconnect does not resume the previous scan.
+| Code | Description |
+|---:|---|
+| 130 | Geometry or target rejected by Python. |
+| 131 | Paper boundary not found within the search area. |
+| 132 | Invalid corner position or movement direction. |
+| 133 | Duplicate, excess or unreachable paper corner. |
+| 134 | Unexpected or invalid measurement result. |
+| 135 | Movement target rejected by the PLC. |
+| 136 | Maximum number of centering corrections exceeded. |
+| 140 | Invalid PLC sequence state. |
 
-The Python log is `python/logs/vision.log` with timestamps, severity, 5,000,000 bytes per file and five backups. The 64-entry FB400 ring stores cycle, source and destination states, reason, fault, request, actual and active XY, acknowledgement and completion. Inspect `EventHead` and the `Event...` arrays on the FB400 instance in CODESYS. The dashboard's `lastPLCError` is a PLC code. For camera and OPC exceptions use the Python log.
+## ESP32 Error Codes
+
+The ESP32 reports its own diagnostic codes independently of the PLC scanning errors.
+
+| Code | Description |
+|---:|---|
+| 0 | No error reported. |
+| 1000 | Drawing buffer cleared (temporary status). |
+| 2000 | X-axis limit switch activated. |
+| 2001 | Y-axis limit switch activated. |
+| 3000 | Emergency stop active. |
+| 3001 | Movement interrupted (temporary status). |
+| 4000 | Motion controller fault (trip). |
+| 4001 | Coordinated movement blocked. |
+
+Error 4000 may occur after a new connection, communication loss, watchdog timeout or an invalid movement command.
+
+## Timeouts and System Limits
+
+The following limits are used to prevent the system from waiting indefinitely for communication, measurements or movement completion.
+
+| Parameter | Value |
+|---|---:|
+| Maximum camera frame and result age | 300 ms |
+| Python heartbeat timeout | 1 s |
+| PLC-to-ESP32 feedback timeout | 250 ms |
+| ESP32 communication watchdog | 400 ms |
+| Measurement timeout | 8 s |
+| Movement acknowledgement timeout | 2 s |
+| Movement completion timeout | 60 s |
+| Paper search timeout | 6 min |
+| Maximum scanning time | 20 min |
+| Maximum accepted movements per scan | 180 |
+| Maximum centering corrections | 6 |
+
+If communication with the ESP32 is lost, its internal watchdog stops motor pulse generation, disables the motor drivers and cancels the active movement.
+
+## Troubleshooting
+
+| Problem | Recommended checks |
+|---|---|
+| Camera does not detect the paper | Lighting, reflections, background contrast, camera connection and image processing parameters. |
+| Edge or corner cannot be centered | Camera calibration, paper movement, image stability and centering tolerance. |
+| Python communication error | Python application status, OPC UA connection and heartbeat. |
+| ESP32 communication error | Ethernet connection, IP address, TCP connection and controller status. |
+| Movement does not complete | Motor drivers, mechanical obstruction, limit switches and reported position. |
+| Incorrect paper dimensions | Camera calibration, camera-to-pen offset, mechanical repeatability and detected corners. |
+| Scan cannot be started | Home position, movement permissions, active errors and conflicting commands. |
+
+## Error Recovery
+
+After an error occurs:
+
+1. Stop the machine using the appropriate stop procedure.
+2. Identify the error code and determine its cause.
+3. Check the machine, camera and communication status.
+4. Resolve the problem and verify that the motion controller is ready.
+5. Verify the machine reference and home position.
+6. Start a new scanning sequence.
+
+Reconnecting Python or the ESP32 does not automatically resume an interrupted scan.
+
+## Diagnostic Logs
+
+Additional diagnostic information is available through:
+
+- **Python log:** `python/logs/vision.log`
+- **ESP32 serial monitor:** 115200 baud.
+- **CODESYS:** FB400 sequence history and diagnostic variables.
+- **Flask dashboard:** image processing status and PLC error information.
+
+The Python log contains camera, OPC UA and image processing diagnostics.
+
+The PLC also stores the last 64 sequence transition events, which can be inspected in CODESYS for more detailed troubleshooting.
+
+## Measurement Validity
+
+An error during an active scan invalidates the current measurement results.
+
+Previous measurement values may remain stored if a new scan is rejected before starting. Always check the scan completion and measurement validity flags before using the calculated paper dimensions.
+
+A new accepted scan clears the previous results and error status.
+
+The communication watchdogs and software interlocks described here are functional protection mechanisms and should not be considered a replacement for a dedicated machine safety system.
